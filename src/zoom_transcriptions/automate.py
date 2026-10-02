@@ -225,12 +225,12 @@ async def reload_cloud_tab(page, module_url):
         raise RuntimeError("Cloud Recordings tab was not found after module reload")
 
 
-async def process_module(page, module_code, module_url, output_dir, skip_existing, latest=False):
+async def process_module(page, module_code, module_url, output_dir, skip_existing, latest=False, folder_name=None):
     print(f"\n{'='*60}")
     print(f"📚 Module: {module_code}")
     print(f"{'='*60}")
 
-    module_dir = output_dir / module_code
+    module_dir = output_dir / (folder_name or module_code)
     module_dir.mkdir(parents=True, exist_ok=True)
 
     downloaded = 0
@@ -329,7 +329,7 @@ async def run(args):
             print(f"❌ Unknown module: {args.module}")
             sys.exit(1)
 
-    output_dir = Path(args.output_dir) if args.output_dir != "transcriptions" else Path(config.get("output_dir", "transcriptions"))
+    output_dir = Path(args.output_dir) if args.output_dir else Path(config.get("output_dir", "transcriptions"))
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -349,8 +349,19 @@ async def run(args):
                 print(f"❌ No URL for module: {module_code}")
                 continue
 
+            if args.output_dir:
+                module_output = Path(args.output_dir)
+            elif module_config.get("output_dir"):
+                module_output = Path(module_config["output_dir"])
+            else:
+                module_output = output_dir
+                if not module_output.is_absolute():
+                    print(f"⚠️  Module {module_code} has no 'output_dir' in config.json; "
+                          f"writing to {module_output / module_code} (resolved against cwd: {Path.cwd()})")
+
             d, s, f = await process_module(
-                page, module_code, module_url, output_dir, args.skip_existing, args.latest
+                page, module_code, module_url, module_output, args.skip_existing, args.latest,
+                folder_name=module_config.get("folder_name")
             )
             total_downloaded += d
             total_skipped += s
@@ -374,7 +385,7 @@ def main():
     parser.add_argument("--password", help="D2L password")
     parser.add_argument("--base-url", help="D2L base URL")
     parser.add_argument("--module", help="Process specific module only")
-    parser.add_argument("--output-dir", default="transcriptions", help="Output directory")
+    parser.add_argument("--output-dir", default=None, help="Output directory (overrides config)")
     parser.add_argument("--no-skip-existing", action="store_false", dest="skip_existing")
     parser.add_argument("--latest", action="store_true", help="Only download the latest transcript per module")
 

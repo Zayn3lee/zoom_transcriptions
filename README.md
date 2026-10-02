@@ -39,11 +39,17 @@ D2L_PASSWORD=your_password
   "output_dir": "transcriptions",
   "modules": {
     "INF2004": {
-      "url": "https://xsite.singaporetech.edu.sg/d2l/common/dialogs/quickLink/quickLink.d2l?ou=YOUR_OU&type=lti&rcode=YOUR_RCODE&srcou=YOUR_SRCOU&launchFramed=1&framedName=Zoom+Meeting"
+      "url": "https://xsite.singaporetech.edu.sg/d2l/common/dialogs/quickLink/quickLink.d2l?ou=YOUR_OU&type=lti&rcode=YOUR_RCODE&srcou=YOUR_SRCOU&launchFramed=1&framedName=Zoom+Meeting",
+      "output_dir": "C:\\path\\to\\module\\folder",
+      "folder_name": "transcriptions"
     }
   }
 }
 ```
+
+- `output_dir` (top-level): fallback directory used when a module has no `output_dir`.
+- `output_dir` (per-module): absolute path to the module's folder; transcripts go into `<output_dir>/<folder_name>`.
+- `folder_name`: subfolder name inside the module folder (defaults to the module code if omitted).
 
 To find the URL for your module:
 
@@ -74,12 +80,15 @@ uv run zoom-transcriptions --no-skip-existing   # re-download all
 
 ## Output
 
-Transcripts are saved as:
+Each module writes to its own configured folder (per-module `output_dir` + `folder_name`):
 
 ```
-transcriptions/
-  INF2004/
+C:\path\to\module\folder\
+  transcriptions/
     INF2004_LECTURE_2026-09-14.md
     INF2004_LECTURE_2026-09-07.md
     Group_Project_Briefing_2026-08-31.md
 ```
+
+If a module has no `output_dir`, the top-level `output_dir` is used (relative paths resolve
+against the current working directory — prefer absolute per-module paths).
