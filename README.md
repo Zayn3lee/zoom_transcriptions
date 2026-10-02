@@ -64,7 +64,37 @@ uv run zoom-transcriptions                      # all modules
 uv run zoom-transcriptions --module INF2004     # specific module
 uv run zoom-transcriptions --latest             # latest transcript only
 uv run zoom-transcriptions --no-skip-existing   # re-download all
+uv run zoom-transcriptions --list               # list saved transcripts (no login)
 ```
+
+## Viewing saved transcripts
+
+`--list` (or `-l`) reads only the directories already declared in `config.json` — no D2L
+login, no network access. It extracts the `YYYY-MM-DD` date from each filename with a
+regex and buckets files into weeks relative to that module's earliest transcript (the
+first file is week 1, seven days later is week 2, and so on).
+
+```bash
+uv run zoom-transcriptions --list
+uv run zoom-transcriptions --list --module INF2004
+```
+
+```
+📚 INF2004 — INF2004 Embedded Systems Programming
+   7 transcript(s) · 2026-08-31 → 2026-09-28
+   C:\...\INF2004 Embedded Systems Programming\transcriptions
+------------------------------------------------------------
+   Wk 1   2026-08-31   (3 recordings)
+            · Group_Project_Briefing_2026-08-31.md
+            · [INF2004]_Lecture_1_-_Part_2_2026-08-31.md
+            · [INF2004]_LECTURE_2026-08-31.md
+   Wk 2   2026-09-07   [INF2004]_LECTURE_2026-09-07.md
+   Wk 3   ⚠️ no recording found
+```
+
+- Multiple recordings in the same week are grouped under a single week heading.
+- Weeks with no recording are flagged so missed downloads stand out.
+- Files without a date in their name fall back to their file timestamp and are marked `⚠️`.
 
 ## How it works
 

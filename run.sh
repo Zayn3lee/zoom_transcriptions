@@ -10,10 +10,11 @@ while true; do
     echo "  2. Latest recording only"
     echo "  3. Specific module"
     echo "  4. Re-download all (overwrite existing)"
+    echo "  5. List saved transcriptions"
     echo ""
     echo "========================================"
 
-    read -p "Select option (1-4): " choice
+    read -p "Select option (1-5): " choice
 
     case "$choice" in
         1) uv run zoom-transcriptions ;;
@@ -23,6 +24,7 @@ while true; do
             uv run zoom-transcriptions --module "$mod"
             ;;
         4) uv run zoom-transcriptions --no-skip-existing ;;
+        5) uv run zoom-transcriptions --list ;;
         *) echo "Invalid option" ;;
     esac
 

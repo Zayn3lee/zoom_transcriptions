@@ -388,8 +388,26 @@ def main():
     parser.add_argument("--output-dir", default=None, help="Output directory (overrides config)")
     parser.add_argument("--no-skip-existing", action="store_false", dest="skip_existing")
     parser.add_argument("--latest", action="store_true", help="Only download the latest transcript per module")
+    parser.add_argument("-l", "--list", action="store_true", dest="list_transcripts",
+                        help="List saved transcripts grouped by estimated week and exit (no login needed)")
 
     args = parser.parse_args()
+
+    if args.list_transcripts:
+        from .viewer import ensure_utf8_output, list_transcriptions
+
+        ensure_utf8_output()
+        config = load_config()
+        modules = config.get("modules", {})
+        if args.module:
+            module_upper = args.module.upper()
+            matched = [k for k in modules if k.upper() == module_upper]
+            if not matched:
+                print(f"❌ Unknown module: {args.module}")
+                sys.exit(1)
+            modules = {matched[0]: modules[matched[0]]}
+        sys.exit(list_transcriptions(modules, config, args.output_dir))
+
     asyncio.run(run(args))
 
 
