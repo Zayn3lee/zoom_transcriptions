@@ -80,7 +80,8 @@ async def load_announcements(page, module_url: str) -> list[dict[str, str]]:
         "(links) => links.map(link => ({href: link.getAttribute('href'), title: link.innerText.trim()}))"
     )
     announcements = []
-    for link in links:
+    total = len(links)
+    for index, link in enumerate(links, start=1):
         await page.locator(f"a[href='{link['href']}']").click()
         await page.wait_for_load_state("domcontentloaded")
         announcement = await page.evaluate(
@@ -108,6 +109,8 @@ async def load_announcements(page, module_url: str) -> list[dict[str, str]]:
         ).strip()
         if announcement["title"] or announcement["body"]:
             announcements.append(announcement)
+        if index % 5 == 0 or index == total:
+            print(f"  📢 Announcements: {index}/{total}...")
         await page.goto(announcements_url, wait_until="domcontentloaded")
     return announcements
 
@@ -306,6 +309,7 @@ async def process_module(page, module_code, module_url, output_dir, skip_existin
 
     announcements_path = module_dir / "announcements.md"
     try:
+        print("  📢 Loading announcements...")
         announcements = await load_announcements(page, module_url)
         if announcements:
             announcements_path.write_text(

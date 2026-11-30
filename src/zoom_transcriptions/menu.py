@@ -175,7 +175,16 @@ def _selected_codes(console: Console, modules: dict, raw: str) -> list[str] | No
 
 def _run_cli(console: Console, args: list[str]) -> int:
     """Run a download in a child process and stream its output into this console."""
-    command = [sys.executable, "-m", "zoom_transcriptions", *args]
+    command = [sys.executable, "-u", "-m", "zoom_transcriptions", *args]
+    console.print(
+        Text(
+            "⏳ Starting the downloader: importing Playwright, launching Chromium, "
+            "then checking the D2L session…",
+            style="dim",
+        )
+    )
+    console.print()
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     try:
         process = subprocess.Popen(
             command,
@@ -185,6 +194,7 @@ def _run_cli(console: Console, args: list[str]) -> int:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=env,
         )
     except OSError as exc:
         console.print(Text(f"❌ Could not start the downloader: {exc}", style="red"))
