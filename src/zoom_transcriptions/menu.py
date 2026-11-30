@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,12 @@ MODULE_FIELDS = {
 def _clear(console: Console) -> None:
     if console.is_terminal:
         console.clear()
+
+
+def _make_console() -> Console:
+    """Create a console; MinTTY reports its pty as a pipe to native Windows Python."""
+    force_terminal = True if os.environ.get("MSYSTEM") else None
+    return Console(force_terminal=force_terminal)
 
 
 def _pause(console: Console) -> None:
@@ -569,7 +576,7 @@ def _print_main_menu(console: Console) -> None:
 def run_menu() -> int:
     """Interactive menu loop. Returns a process exit code."""
     ensure_utf8_output()
-    console = Console()
+    console = _make_console()
 
     try:
         while True:

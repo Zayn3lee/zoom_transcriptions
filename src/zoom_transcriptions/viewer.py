@@ -18,7 +18,17 @@ WEEK_WIDTH = 6
 DATE_WIDTH = 10
 
 # Filenames can contain brackets (e.g. "[INF2004]_LECTURE_..."), so markup is off.
-DEFAULT_CONSOLE = Console(markup=False, highlight=False)
+def make_console() -> Console:
+    """Create a console, treating MSYS/Git-Bash ptys as interactive.
+
+    Native Windows Python sees MinTTY's pty as a pipe, which would disable screen
+    clearing and colours even though the user is looking at a real terminal.
+    """
+    force_terminal = True if os.environ.get("MSYSTEM") else None
+    return Console(markup=False, highlight=False, force_terminal=force_terminal)
+
+
+DEFAULT_CONSOLE = make_console()
 
 
 def ensure_utf8_output():
