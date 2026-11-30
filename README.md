@@ -74,6 +74,9 @@ uv run zoom-transcriptions --headed             # show Chromium (e.g. to solve a
 ./run.sh                              # or: uv run zoom-transcriptions --menu
 ```
 
+`run.sh` is a bootstrap launcher: it checks that `uv` is installed, performs the one-time
+dependency + Chromium setup when `.venv` is missing, then starts the menu.
+
 The screen clears when you pick an option, so the menu never competes with the output:
 
 1. **Download recordings** — all / latest / one module / re-download everything, with an
@@ -114,6 +117,8 @@ uv run zoom-transcriptions --list --module INF2004
 
 - Each module gets its own ruled heading and table, so it is obvious which recordings
   belong to which module.
+- Transcript filenames are printed exactly as saved — never shortened or stripped. Long
+  names wrap under the Recording column instead of being cut off.
 - Long folder paths are abbreviated with `~` and cropped with an ellipsis instead of
   wrapping across lines.
 - Weeks with no recording are listed so missed downloads stand out.
