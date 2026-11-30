@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,12 +14,16 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from .store import (
+    DEFAULT_BASE_URL,
+    ENV_PATH,
+    load_config,
+    read_env,
+    save_config,
+    validate_url,
+    write_env,
+)
 from .viewer import ensure_utf8_output, list_transcriptions, shorten_path
-
-PACKAGE_DIR = Path(__file__).parent
-CONFIG_PATH = PACKAGE_DIR / "config.json"
-ENV_PATH = PACKAGE_DIR / ".env"
-DEFAULT_BASE_URL = "https://xsite.singaporetech.edu.sg"
 
 MAIN_MENU = [
     ("1", "Download recordings"),
@@ -33,9 +35,10 @@ MAIN_MENU = [
 
 DOWNLOAD_MODES = [
     ("1", "All recordings (skip existing)", []),
-    ("2", "Latest recording only", ["--latest"]),
-    ("3", "Specific module", None),
-    ("4", "Re-download all (overwrite existing)", ["--no-skip-existing"]),
+    ("2", "All recordings, skip announcements", ["--skip-announcements"]),
+    ("3", "Latest recording only", ["--latest"]),
+    ("4", "Specific module", None),
+    ("5", "Re-download all (overwrite existing)", ["--no-skip-existing"]),
 ]
 
 MODULE_FIELDS = {
@@ -65,54 +68,6 @@ def _pause(console: Console) -> None:
     Prompt.ask("Press Enter to return", default="")
 
 
-def _load_config() -> dict:
-    if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    return {}
-
-
-def _save_config(config: dict) -> None:
-    if CONFIG_PATH.exists():
-        shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak"))
-    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(CONFIG_PATH)
-
-
-def _read_env() -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not ENV_PATH.exists():
-        return values
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, value = stripped.split("=", 1)
-        values[key.strip()] = value.strip()
-    return values
-
-
-def _write_env(updates: dict[str, str]) -> None:
-    lines = (
-        ENV_PATH.read_text(encoding="utf-8").splitlines()
-        if ENV_PATH.exists()
-        else ["# D2L Brightspace credentials"]
-    )
-    remaining = dict(updates)
-    result = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and "=" in stripped:
-            key = stripped.split("=", 1)[0].strip()
-            if key in remaining:
-                result.append(f"{key}={remaining.pop(key)}")
-                continue
-        result.append(line)
-    for key, value in remaining.items():
-        result.append(f"{key}={value}")
-    ENV_PATH.write_text("\n".join(result).rstrip("\n") + "\n", encoding="utf-8")
-
-
 def _mask_email(email: str) -> str:
     if not email:
         return "not set"
@@ -121,19 +76,6 @@ def _mask_email(email: str) -> str:
     local, domain = email.split("@", 1)
     keep = local[:2] if len(local) > 2 else local[:1]
     return f"{keep}***@{domain}"
-
-
-def _validate_url(url: str) -> str | None:
-    """Return a human-readable problem with the URL, or None if it looks valid."""
-    if not url:
-        return "A D2L LTI URL is required"
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return "URL must start with http:// or https://"
-    org_units = parse_qs(parsed.query).get("ou", [])
-    if not org_units or not org_units[0].isdigit():
-        return "URL is missing a numeric 'ou=' course id (use the D2L LTI quickLink URL)"
-    return None
 
 
 def _parse_selection(raw: str, count: int) -> list[int] | None:
@@ -206,7 +148,7 @@ def _run_cli(console: Console, args: list[str]) -> int:
 
 
 def _pick_module(console: Console) -> str | None:
-    config = _load_config()
+    config = load_config()
     modules = config.get("modules", {})
     if not modules:
         console.print(Text("❌ No modules configured.", style="red"))
@@ -349,7 +291,7 @@ def _add_module(console: Console, config: dict, modules: dict) -> None:
         return
 
     url = (Prompt.ask("D2L Zoom LTI URL") or "").strip()
-    problem = _validate_url(url)
+    problem = validate_url(url)
     if problem:
         console.print(Text(f"⚠️  {problem}", style="yellow"))
         if not Confirm.ask("Save this URL anyway?", default=False):
@@ -363,7 +305,7 @@ def _add_module(console: Console, config: dict, modules: dict) -> None:
         entry["output_dir"] = base
     entry["folder_name"] = folder or "transcriptions"
     modules[code] = entry
-    _save_config(config)
+    save_config(config)
     console.print(Text(f"✅ Added {code}", style="green"))
     _pause(console)
 
@@ -411,7 +353,7 @@ def _edit_module(console: Console, config: dict, modules: dict) -> None:
     else:
         modules[code] = updated
 
-    _save_config(config)
+    save_config(config)
     console.print(Text(f"✅ Saved {new_code or code}", style="green"))
     _pause(console)
 
@@ -436,7 +378,7 @@ def _delete_modules(console: Console, config: dict, modules: dict) -> None:
         return
     for target in targets:
         del modules[target]
-    _save_config(config)
+    save_config(config)
     console.print(Text(f"🗑️  Deleted {pretty}", style="green"))
     _pause(console)
 
@@ -469,7 +411,7 @@ def _batch_update(console: Console, config: dict, modules: dict) -> None:
     if not value:
         return
     if field == "url":
-        problem = _validate_url(value)
+        problem = validate_url(value)
         if problem:
             console.print(Text(f"⚠️  {problem}", style="yellow"))
             if not Confirm.ask("Use this URL anyway?", default=False):
@@ -477,14 +419,14 @@ def _batch_update(console: Console, config: dict, modules: dict) -> None:
 
     for target in targets:
         modules[target][field] = value
-    _save_config(config)
+    save_config(config)
     console.print(Text(f"✅ Updated {label} for {', '.join(targets)}", style="green"))
     _pause(console)
 
 
 def _manage_modules(console: Console) -> None:
     while True:
-        config = _load_config()
+        config = load_config()
         modules = config.setdefault("modules", {})
         _clear(console)
         console.print(Rule(Text("Manage modules (config.json)", style="bold cyan"), style="cyan"))
@@ -517,7 +459,7 @@ def _manage_modules(console: Console) -> None:
 
 def _edit_credentials(console: Console) -> None:
     while True:
-        values = _read_env()
+        values = read_env()
         email = values.get("D2L_EMAIL", "")
         password = values.get("D2L_PASSWORD", "")
         base_url = values.get("D2L_BASE_URL", "") or DEFAULT_BASE_URL
@@ -550,19 +492,19 @@ def _edit_credentials(console: Console) -> None:
         if action == "E":
             new_email = (Prompt.ask("New email", default=email) or email).strip()
             if new_email:
-                _write_env({"D2L_EMAIL": new_email})
+                write_env({"D2L_EMAIL": new_email})
                 console.print(Text("✅ Email updated", style="green"))
             _pause(console)
         elif action == "P":
             new_password = Prompt.ask("New password", password=True)
             if new_password:
-                _write_env({"D2L_PASSWORD": new_password})
+                write_env({"D2L_PASSWORD": new_password})
                 console.print(Text("✅ Password updated", style="green"))
             _pause(console)
         elif action == "U":
             new_url = (Prompt.ask("New base URL", default=base_url) or base_url).strip()
             if new_url:
-                _write_env({"D2L_BASE_URL": new_url})
+                write_env({"D2L_BASE_URL": new_url})
                 console.print(Text("✅ Base URL updated", style="green"))
             _pause(console)
         elif action == "B":
@@ -602,7 +544,7 @@ def run_menu() -> int:
                 _download_screen(console)
             elif choice == "2":
                 _clear(console)
-                config = _load_config()
+                config = load_config()
                 list_transcriptions(config.get("modules", {}), config, console=console)
                 _pause(console)
             elif choice == "3":

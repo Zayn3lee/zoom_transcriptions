@@ -59,14 +59,47 @@ To find the URL for your module:
 
 ## Usage
 
+With no action flag it downloads every transcript that is missing, for every configured
+module.
+
 ```bash
-uv run zoom-transcriptions                      # all modules
-uv run zoom-transcriptions --module INF2004     # specific module
-uv run zoom-transcriptions --latest             # latest transcript only
+uv run zoom-transcriptions                      # all modules, skip existing
+uv run zoom-transcriptions --module INF2004     # one module (repeatable, comma-separated)
+uv run zoom-transcriptions --latest             # latest transcript per module
 uv run zoom-transcriptions --no-skip-existing   # re-download all
-uv run zoom-transcriptions --list               # list saved transcripts (no login)
+uv run zoom-transcriptions --skip-announcements # leave announcements.md untouched
 uv run zoom-transcriptions --headed             # show Chromium (e.g. to solve a CAPTCHA)
+uv run zoom-transcriptions --list               # list saved transcripts (no login)
 ```
+
+`uv run zoom-transcriptions --help` lists every flag, grouped, with examples.
+
+### Managing modules
+
+```bash
+uv run zoom-transcriptions --list-modules
+uv run zoom-transcriptions --add-module INF2005 --url "https://…&ou=213999" \
+    --output-dir "C:\Users\you\Desktop\SIT\Y2T1\INF2005 Database Systems"
+uv run zoom-transcriptions --edit-module INF2005 --folder-name transcriptions
+uv run zoom-transcriptions --edit-module INF2005 --new-code INF2006
+uv run zoom-transcriptions --set-module-field url --value "https://…" --module INF2001,INF2003
+uv run zoom-transcriptions --remove-module INF2005 --yes
+```
+
+Changes are written atomically and the previous file is kept as `config.json.bak`.
+`--remove-module` asks for confirmation on a terminal and requires `--yes` when run
+non-interactively. Invalid D2L URLs are rejected unless `--force` is given.
+
+### Managing credentials
+
+```bash
+uv run zoom-transcriptions --set-email you@example.com
+uv run zoom-transcriptions --set-password      # prompts with hidden input
+uv run zoom-transcriptions --set-base-url https://xsite.singaporetech.edu.sg
+```
+
+Values are written into `.env` in place, so comments and ordering are preserved. Omit the
+value for `--set-password` to keep it out of your shell history.
 
 ### Interactive menu
 
@@ -79,8 +112,8 @@ dependency + Chromium setup when `.venv` is missing, then starts the menu.
 
 The screen clears when you pick an option, so the menu never competes with the output:
 
-1. **Download recordings** — all / latest / one module / re-download everything, with an
-   optional headed browser window for solving a CAPTCHA.
+1. **Download recordings** — all / all without the announcement crawl / latest / one module /
+   re-download everything, with an optional headed browser window for solving a CAPTCHA.
 2. **List saved transcripts** — the same view as `--list`.
 3. **Manage modules** — add, edit, delete one or many (`1,3-4`), or batch-update a field
    across several entries in `config.json`. A `config.json.bak` backup is written before
@@ -119,6 +152,7 @@ uv run zoom-transcriptions --list --module INF2004
   belong to which module.
 - Transcript filenames are printed exactly as saved — never shortened or stripped. Long
   names wrap under the Recording column instead of being cut off.
+- `announcements.md` is written alongside the transcripts but excluded from the listing.
 - Long folder paths are abbreviated with `~` and cropped with an ellipsis instead of
   wrapping across lines.
 - Weeks with no recording are listed so missed downloads stand out.
@@ -129,7 +163,8 @@ uv run zoom-transcriptions --list --module INF2004
 1. Logs into D2L via ADFS SAML authentication
 2. Navigates to the Zoom LTI page for each module
 3. Clicks the "Cloud Recordings" tab
-4. Loads course announcements from Brightspace
+4. Loads every course announcement from Brightspace — all News pages, not just the first —
+   and skips rewriting `announcements.md` when nothing changed
 5. For each recording:
    - Clicks the recording link to open details
    - Clicks the video play button
