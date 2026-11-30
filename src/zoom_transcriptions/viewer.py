@@ -48,6 +48,8 @@ def collect_transcripts(directory: Path) -> list[dict]:
         return []
     records = []
     for path in directory.glob("*.md"):
+        if path.name == "announcements.md":
+            continue
         recording_date, exact = extract_date(path)
         records.append({"path": path, "date": recording_date, "exact": exact})
     records.sort(key=lambda r: (r["date"], r["path"].name))

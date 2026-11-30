@@ -493,10 +493,13 @@ def main():
 
     args = parser.parse_args()
 
-    if args.list_transcripts:
-        from .viewer import ensure_utf8_output, list_transcriptions
+    from .viewer import ensure_utf8_output
 
-        ensure_utf8_output()
+    ensure_utf8_output()
+
+    if args.list_transcripts:
+        from .viewer import list_transcriptions
+
         config = load_config()
         modules = config.get("modules", {})
         if args.module:

@@ -86,15 +86,29 @@ async def fetch_zoom_recording(
     if parsed.path not in page.url:
         await page.goto(url, wait_until="domcontentloaded")
 
-    await page.wait_for_function("() => Boolean(window.__zm_unified_player__)")
-    await page.wait_for_function(
-        "() => Boolean(document.querySelector('input[type=\"password\"], video'))"
-    )
+    # The recording page either boots the unified player directly or redirects
+    # to a passcode form first — wait for whichever appears.
+    try:
+        await page.wait_for_function(
+            "() => Boolean(window.__zm_unified_player__) || "
+            "Boolean(document.querySelector('input[type=\"password\"]'))"
+        )
+    except PlaywrightTimeoutError:
+        print(f"    ⏱️  Neither player nor passcode form loaded | url={page.url} | title={await page.title()!r}")
+        raise
 
     passcode_input = page.locator('input[type="password"]')
     if await passcode_input.count() > 0 and await passcode_input.first.is_visible():
         print("🔑 Validating Zoom password...")
         await _handle_passcode(page, password, headed=headed)
+    else:
+        try:
+            await page.wait_for_function(
+                "() => Boolean(document.querySelector('input[type=\"password\"], video'))"
+            )
+        except PlaywrightTimeoutError:
+            print(f"    ⏱️  Neither password form nor video loaded | url={page.url} | title={await page.title()!r}")
+            raise
 
     cfg = await page.evaluate("() => window.__zm_unified_player__")
     api_base = cfg.get("apiDomain") or f"{parsed.scheme}://{parsed.netloc}/"
