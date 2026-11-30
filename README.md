@@ -65,6 +65,7 @@ uv run zoom-transcriptions --module INF2004     # specific module
 uv run zoom-transcriptions --latest             # latest transcript only
 uv run zoom-transcriptions --no-skip-existing   # re-download all
 uv run zoom-transcriptions --list               # list saved transcripts (no login)
+uv run zoom-transcriptions --headed             # show Chromium (e.g. to solve a CAPTCHA)
 ```
 
 ## Viewing saved transcripts
@@ -101,12 +102,13 @@ uv run zoom-transcriptions --list --module INF2004
 1. Logs into D2L via ADFS SAML authentication
 2. Navigates to the Zoom LTI page for each module
 3. Clicks the "Cloud Recordings" tab
-4. For each recording:
+4. Loads course announcements from Brightspace
+5. For each recording:
    - Clicks the recording link to open details
    - Clicks the video play button
    - Intercepts the Zoom API responses to get the play URL and password
-   - Downloads the transcript using the existing `fetch_zoom_recording` function
-5. Saves transcripts as Markdown files in the configured output directory
+   - Downloads the transcript inside the persistent Chromium session
+6. Saves announcements and transcripts as Markdown files in the configured output directory
 
 ## Output
 
@@ -115,6 +117,7 @@ Each module writes to its own configured folder (per-module `output_dir` + `fold
 ```
 C:\path\to\module\folder\
   transcriptions/
+    announcements.md
     INF2004_LECTURE_2026-09-14.md
     INF2004_LECTURE_2026-09-07.md
     Group_Project_Briefing_2026-08-31.md

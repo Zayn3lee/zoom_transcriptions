@@ -2,12 +2,14 @@
 
 import argparse
 import asyncio
+import html
 import json
 import os
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from dotenv import load_dotenv
 from playwright.async_api import Error as PlaywrightError
@@ -18,7 +20,7 @@ from .zoom import fetch_zoom_recording
 
 ZOOM_API_HOST = "applications.zoom.us"
 WAIT_TIMEOUT = 15_000
-
+PROFILE_DIR = Path.home() / ".cache" / "zoom_transcriptions" / "chromium"
 
 def load_config():
     config_path = Path(__file__).parent / "config.json"
@@ -34,9 +36,12 @@ def sanitize_filename(name: str) -> str:
 
 
 async def login_to_d2l(page, email: str, password: str, base_url: str):
-    login_url = f"{base_url}/d2l/login"
-    print(f"🔐 Navigating to D2L login: {login_url}")
-    await page.goto(login_url, wait_until="domcontentloaded")
+    home_url = f"{base_url}/d2l/home"
+    print(f"🔐 Checking D2L session: {home_url}")
+    await page.goto(home_url, wait_until="load")
+    if "/d2l/home" in page.url:
+        print("✅ D2L session already active")
+        return
 
     sit_login = page.locator("#samlLinkId")
     if await sit_login.count() > 0:
@@ -50,10 +55,75 @@ async def login_to_d2l(page, email: str, password: str, base_url: str):
     await page.fill("#passwordInput", password)
     await page.click("#submitButton")
     await page.wait_for_url(
-        lambda url: "/d2l/login" not in str(url), timeout=WAIT_TIMEOUT
+        lambda url: str(url).startswith(base_url) and "/d2l/login" not in str(url),
+        timeout=WAIT_TIMEOUT,
     )
     print("✅ D2L login successful")
 
+
+def get_org_unit_id(module_url: str) -> str:
+    """Extract the Brightspace course org unit ID from a module URL."""
+    values = parse_qs(urlparse(module_url).query).get("ou", [])
+    if not values or not values[0].isdigit():
+        raise ValueError(f"Could not find a numeric course ID in module URL: {module_url}")
+    return values[0]
+
+
+async def load_announcements(page, module_url: str) -> list[dict[str, str]]:
+    """Load announcements from the Brightspace News page and detail links."""
+    org_unit_id = get_org_unit_id(module_url)
+    parsed_url = urlparse(module_url)
+    base_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
+    announcements_url = f"{base_url}/d2l/lms/news/main.d2l?ou={org_unit_id}"
+    await page.goto(announcements_url, wait_until="domcontentloaded")
+    links = await page.locator("a[href*='/d2l/le/news/'][href*='/view']").evaluate_all(
+        "(links) => links.map(link => ({href: link.getAttribute('href'), title: link.innerText.trim()}))"
+    )
+    announcements = []
+    for link in links:
+        await page.locator(f"a[href='{link['href']}']").click()
+        await page.wait_for_load_state("domcontentloaded")
+        announcement = await page.evaluate(
+            """() => {
+                const clean = value => value.replace(/\\s+/g, ' ').trim();
+                const body = document.querySelector('d2l-html-block')?.getAttribute('html') || '';
+                const heading = document.querySelector('h1.d2l-page-title');
+                const metadata = document.querySelector('.d2l-textblock');
+                return {
+                    title: clean(heading?.innerText || ''),
+                    date: clean(metadata?.innerText || ''),
+                    body
+                };
+            }"""
+        )
+        announcement["body"] = re.sub(
+            r"\s+",
+            " ",
+            re.sub(r"<[^>]+>", " ", html.unescape(announcement["body"])),
+        ).strip()
+        announcement["date"] = re.sub(
+            r"Your session expires after .*?stay logged in\.\s*",
+            "",
+            announcement["date"],
+        ).strip()
+        if announcement["title"] or announcement["body"]:
+            announcements.append(announcement)
+        await page.goto(announcements_url, wait_until="domcontentloaded")
+    return announcements
+
+
+def announcements_to_markdown(announcements: list[dict[str, str]]) -> str:
+    """Render announcements as a readable Markdown document."""
+    lines = ["# Announcements", ""]
+    for announcement in announcements:
+        title = announcement["title"] or "Untitled announcement"
+        lines.append(f"## {title}")
+        if announcement["date"]:
+            lines.extend(["", f"*{announcement['date']}*"])
+        if announcement["body"]:
+            lines.extend(["", announcement["body"]])
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 def find_zoom_frame(page):
     for frame in page.frames:
@@ -123,8 +193,8 @@ async def load_recordings(page, url: str):
     return recordings
 
 
-async def get_recording_details(page, row_key: int) -> tuple[list[str], str]:
-    """Click a recording link, intercept file+pwd responses, return (play_urls, password)."""
+async def get_recording_details(page, row_key: int) -> tuple[list[str], str, object | None]:
+    """Click a recording link, intercept file+pwd responses, return (play_urls, password, popup)."""
     play_urls: list[str] = []
     password = ""
     details_ready = asyncio.Event()
@@ -153,7 +223,7 @@ async def get_recording_details(page, row_key: int) -> tuple[list[str], str]:
 
     zoom_frame = find_zoom_frame(page)
     if not zoom_frame:
-        return [], ""
+        return [], "", None
 
     page.on("response", on_response)
 
@@ -176,7 +246,7 @@ async def get_recording_details(page, row_key: int) -> tuple[list[str], str]:
         print(f"    📋 List click: {clicked}")
 
         if "out-of-range" in clicked or "not-found" in clicked:
-            return [], ""
+            return [], "", None
 
         play_buttons = zoom_frame.locator(".lti-recording-item-play-media")
         await play_buttons.first.wait_for(state="attached", timeout=WAIT_TIMEOUT)
@@ -210,11 +280,8 @@ async def get_recording_details(page, row_key: int) -> tuple[list[str], str]:
     finally:
         page.remove_listener("response", on_response)
 
-    for p in page.context.pages:
-        if p != page:
-            await p.close()
-
-    return play_urls, password
+    popup = next((p for p in page.context.pages if p != page), None)
+    return play_urls, password, popup
 
 
 async def reload_cloud_tab(page, module_url):
@@ -225,7 +292,7 @@ async def reload_cloud_tab(page, module_url):
         raise RuntimeError("Cloud Recordings tab was not found after module reload")
 
 
-async def process_module(page, module_code, module_url, output_dir, skip_existing, latest=False, folder_name=None):
+async def process_module(page, module_code, module_url, output_dir, skip_existing, latest=False, headed=False, folder_name=None):
     print(f"\n{'='*60}")
     print(f"📚 Module: {module_code}")
     print(f"{'='*60}")
@@ -236,6 +303,19 @@ async def process_module(page, module_code, module_url, output_dir, skip_existin
     downloaded = 0
     skipped = 0
     failed = 0
+
+    announcements_path = module_dir / "announcements.md"
+    try:
+        announcements = await load_announcements(page, module_url)
+        if announcements:
+            announcements_path.write_text(
+                announcements_to_markdown(announcements), encoding="utf-8"
+            )
+            print(f"  📢 Saved {len(announcements)} announcement(s) to {announcements_path}")
+        else:
+            print("  📢 No announcements found")
+    except (ValueError, PlaywrightError) as e:
+        print(f"  ⚠️  Could not load announcements: {e}")
 
     recordings = await load_recordings(page, module_url)
     if not recordings:
@@ -264,10 +344,15 @@ async def process_module(page, module_code, module_url, output_dir, skip_existin
 
         play_urls = []
         rec_password = ""
+        zoom_page = None
         for attempt in range(3):
-            play_urls, rec_password = await get_recording_details(page, i)
+            play_urls, rec_password, zoom_page = await get_recording_details(page, i)
             if play_urls and rec_password:
                 break
+            for extra in list(page.context.pages):
+                if extra != page:
+                    await extra.close()
+            zoom_page = None
             if attempt < 2:
                 print(f"    🔄 Retrying (attempt {attempt + 2})...")
                 await asyncio.sleep(2)
@@ -282,22 +367,29 @@ async def process_module(page, module_code, module_url, output_dir, skip_existin
         print(f"  📥 Downloading transcript for: {topic} ({len(play_urls)} part(s))")
 
         try:
-            if len(play_urls) == 1:
-                fetch_zoom_recording(play_urls[0], rec_password, str(output_path))
-            else:
-                parts = []
-                for idx, part_url in enumerate(play_urls, start=1):
+            if zoom_page is None:
+                zoom_page = await page.context.new_page()
+            parts = []
+            for idx, part_url in enumerate(play_urls, start=1):
+                if len(play_urls) > 1:
                     print(f"    📄 Part {idx}/{len(play_urls)}...")
-                    parts.append(fetch_zoom_recording(part_url, rec_password, None))
-                output_path.write_text("\n\n".join(parts), encoding="utf-8")
-                print(f"✅ Combined transcript saved to {output_path}")
+                parts.append(
+                    await fetch_zoom_recording(
+                        zoom_page, part_url, rec_password, headed=headed
+                    )
+                )
+            output_path.write_text("\n\n".join(parts), encoding="utf-8")
+            print(f"✅ Transcript saved to {output_path}")
             downloaded += 1
-        except SystemExit as e:
-            print(f"  ❌ Failed to download '{topic}': {e}")
+        except (RuntimeError, PlaywrightError, TimeoutError) as e:
+            print(f"  ❌ Failed to download '{topic}': {str(e) or type(e).__name__}")
             failed += 1
+        finally:
+            for extra in list(page.context.pages):
+                if extra != page:
+                    await extra.close()
 
         await reload_cloud_tab(page, module_url)
-
     return downloaded, skipped, failed
 
 
@@ -331,44 +423,51 @@ async def run(args):
 
     output_dir = Path(args.output_dir) if args.output_dir else Path(config.get("output_dir", "transcriptions"))
 
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context()
-        page = await context.new_page()
+        context = await p.chromium.launch_persistent_context(
+            str(PROFILE_DIR), headless=not args.headed
+        )
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
 
-        print("🔐 Logging into D2L...")
-        await login_to_d2l(page, email, password, base_url)
+            await login_to_d2l(page, email, password, base_url)
 
-        total_downloaded = 0
-        total_skipped = 0
-        total_failed = 0
+            total_downloaded = 0
+            total_skipped = 0
+            total_failed = 0
 
-        for module_code, module_config in modules.items():
-            module_url = module_config.get("url", "")
-            if not module_url:
-                print(f"❌ No URL for module: {module_code}")
-                continue
+            for module_code, module_config in modules.items():
+                module_url = module_config.get("url", "")
+                if not module_url:
+                    print(f"❌ No URL for module: {module_code}")
+                    continue
 
-            if args.output_dir:
-                module_output = Path(args.output_dir)
-            elif module_config.get("output_dir"):
-                module_output = Path(module_config["output_dir"])
-            else:
-                module_output = output_dir
-                if not module_output.is_absolute():
-                    print(f"⚠️  Module {module_code} has no 'output_dir' in config.json; "
-                          f"writing to {module_output / module_code} (resolved against cwd: {Path.cwd()})")
+                if args.output_dir:
+                    module_output = Path(args.output_dir)
+                elif module_config.get("output_dir"):
+                    module_output = Path(module_config["output_dir"])
+                else:
+                    module_output = output_dir
+                    if not module_output.is_absolute():
+                        print(f"⚠️  Module {module_code} has no 'output_dir' in config.json; "
+                              f"writing to {module_output / module_code} (resolved against cwd: {Path.cwd()})")
 
-            d, s, f = await process_module(
-                page, module_code, module_url, module_output, args.skip_existing, args.latest,
-                folder_name=module_config.get("folder_name")
-            )
-            total_downloaded += d
-            total_skipped += s
-            total_failed += f
-
-        await browser.close()
-
+                d, s, f = await process_module(
+                    page,
+                    module_code,
+                    module_url,
+                    module_output,
+                    args.skip_existing,
+                    args.latest,
+                    args.headed,
+                    folder_name=module_config.get("folder_name"),
+                )
+                total_downloaded += d
+                total_skipped += s
+                total_failed += f
+        finally:
+            await context.close()
         print(f"\n{'='*60}")
         print("📊 Summary")
         print(f"{'='*60}")
@@ -390,6 +489,7 @@ def main():
     parser.add_argument("--latest", action="store_true", help="Only download the latest transcript per module")
     parser.add_argument("-l", "--list", action="store_true", dest="list_transcripts",
                         help="List saved transcripts grouped by estimated week and exit (no login needed)")
+    parser.add_argument("--headed", action="store_true", help="Show Chromium window (solve Zoom CAPTCHA if prompted)")
 
     args = parser.parse_args()
 
