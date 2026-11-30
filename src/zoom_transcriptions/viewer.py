@@ -1,11 +1,24 @@
 """List saved transcripts grouped by estimated week (read-only, no network)."""
 
+import os
 import re
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from rich.console import Console
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+DATE_SUFFIX_RE = re.compile(r"[_-]\d{4}-\d{2}-\d{2}$")
+
+WEEK_WIDTH = 6
+DATE_WIDTH = 10
+
+# Filenames can contain brackets (e.g. "[INF2004]_LECTURE_..."), so markup is off.
+DEFAULT_CONSOLE = Console(markup=False, highlight=False)
 
 
 def ensure_utf8_output():
@@ -56,62 +69,23 @@ def collect_transcripts(directory: Path) -> list[dict]:
     return records
 
 
-def format_week(week: int, members: list[dict]) -> list[str]:
-    """Render one week; multiple recordings in a week are grouped under a heading."""
-    dates = [m["date"] for m in members]
-    first, last = min(dates), max(dates)
-    uncertain = "" if all(m["exact"] for m in members) else "?"
-
-    if len(members) == 1:
-        flag = "⚠️ " if not members[0]["exact"] else ""
-        return [f"   Wk {week:<3} {first.isoformat()}{uncertain}   {flag}{members[0]['path'].name}"]
-
-    if first == last:
-        span = f"{first.isoformat()}{uncertain}"
-    else:
-        span = f"{first.isoformat()} → {last.isoformat()}"
-    lines = [f"   Wk {week:<3} {span}   ({len(members)} recordings)"]
-    lines.extend(f"            · {m['path'].name}" for m in members)
-    return lines
+def shorten_path(path: Path) -> str:
+    """Abbreviate the user's home directory to '~' for compact display."""
+    try:
+        return "~" + os.sep + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
 
 
-def format_module(module_code: str, module_config: dict, config: dict, output_dir_override: str | None) -> tuple[list[str], int, int]:
-    """Render one module's transcript listing. Returns (lines, transcript count, gap count)."""
-    directory = resolve_module_dir(config, module_code, module_config, output_dir_override)
-    title = module_code if output_dir_override else (directory.parent.name or module_code)
-
-    records = collect_transcripts(directory)
-    if not records:
-        return (
-            [
-                "",
-                f"📚 {module_code} — {title}",
-                "   (no transcripts yet)",
-                f"   looked in: {directory}",
-            ],
-            0,
-            0,
-        )
-
-    weeks = bucket_by_week(records)
-    first, last = min(r["date"] for r in records), max(r["date"] for r in records)
-    lines = [
-        "",
-        f"📚 {module_code} — {title}",
-        f"   {len(records)} transcript(s) · {first.isoformat()} → {last.isoformat()}",
-        f"   {directory}",
-        "-" * 60,
-    ]
-
-    gaps = 0
-    for week in range(min(weeks), max(weeks) + 1):
-        if week in weeks:
-            lines.extend(format_week(week, weeks[week]))
-        else:
-            gaps += 1
-            lines.append(f"   Wk {week:<3} ⚠️ no recording found")
-
-    return lines, len(records), gaps
+def display_name(path: Path, module_code: str) -> str:
+    """Turn a transcript filename into a readable topic (code and date are columns)."""
+    stem = path.stem
+    for prefix in (f"{module_code}-", f"{module_code}_", f"[{module_code}]_", f"[{module_code}]"):
+        if stem.upper().startswith(prefix.upper()):
+            stem = stem[len(prefix):]
+            break
+    stem = DATE_SUFFIX_RE.sub("", stem)
+    return stem.replace("_", " ").strip(" -") or path.stem
 
 
 def resolve_module_dir(config: dict, module_code: str, module_config: dict, output_dir_override: str | None) -> Path:
@@ -125,31 +99,113 @@ def resolve_module_dir(config: dict, module_code: str, module_config: dict, outp
     return base / (module_config.get("folder_name") or module_code)
 
 
-def list_transcriptions(modules: dict, config: dict, output_dir_override: str | None = None) -> int:
+def render_module(
+    console: Console,
+    module_code: str,
+    module_config: dict,
+    config: dict,
+    output_dir_override: str | None,
+) -> tuple[int, int]:
+    """Render one module's listing. Returns (transcript count, gap count)."""
+    directory = resolve_module_dir(config, module_code, module_config, output_dir_override)
+    title = module_code if output_dir_override else (directory.parent.name or module_code)
+
+    heading = Text()
+    heading.append("📚 ", style="")
+    heading.append(module_code, style="bold cyan")
+    heading.append(f" — {title}", style="bold")
+
+    records = collect_transcripts(directory)
+    if not records:
+        console.print(Rule(heading, style="dim cyan"))
+        console.print(Text("   (no transcripts yet)", style="dim"))
+        location = Text(f"   looked in: {shorten_path(directory)}", style="dim")
+        location.truncate(console.width, overflow="ellipsis")
+        console.print(location)
+        return 0, 0
+
+    weeks = bucket_by_week(records)
+    first, last = min(r["date"] for r in records), max(r["date"] for r in records)
+
+    console.print(Rule(heading, style="cyan"))
+
+    meta = Text()
+    meta.append(f"   {len(records)} transcript(s)", style="bold")
+    meta.append(f" · {first.isoformat()} → {last.isoformat()}", style="dim")
+    meta.truncate(console.width, overflow="ellipsis")
+    console.print(meta)
+
+    location = Text(f"   {shorten_path(directory)}", style="dim")
+    location.truncate(console.width, overflow="ellipsis")
+    console.print(location)
+
+    name_width = max(20, console.width - WEEK_WIDTH - DATE_WIDTH - 7)
+    table = Table(
+        show_header=True,
+        header_style="dim",
+        box=None,
+        pad_edge=False,
+        show_edge=False,
+        padding=(0, 1),
+    )
+    table.add_column("Wk", width=WEEK_WIDTH, no_wrap=True)
+    table.add_column("Date", width=DATE_WIDTH, no_wrap=True)
+    table.add_column("Recording", width=name_width, no_wrap=True, overflow="ellipsis")
+
+    gaps = 0
+    for week in range(min(weeks), max(weeks) + 1):
+        members = weeks.get(week)
+        if not members:
+            gaps += 1
+            table.add_row(
+                Text(f"Wk {week}"),
+                Text("—"),
+                Text("no recording found", style="dim"),
+            )
+            continue
+        for index, member in enumerate(members):
+            week_label = Text(f"Wk {week}") if index == 0 else Text("")
+            uncertain = "" if member["exact"] else "?"
+            date_text = Text(f"{member['date'].isoformat()}{uncertain}")
+            if not member["exact"]:
+                date_text.stylize("yellow")
+            table.add_row(week_label, date_text, Text(display_name(member["path"], module_code)))
+
+    console.print(table)
+    return len(records), gaps
+
+
+def list_transcriptions(
+    modules: dict,
+    config: dict,
+    output_dir_override: str | None = None,
+    console: Console | None = None,
+) -> int:
     """Print every configured module's saved transcripts grouped by estimated week."""
     ensure_utf8_output()
+    console = console or DEFAULT_CONSOLE
 
     if not modules:
-        print("❌ No modules configured.")
+        console.print(Text("❌ No modules configured.", style="red"))
         return 1
 
-    print("=" * 60)
-    print("🗂️  Saved Transcriptions")
-    print("=" * 60)
+    console.print(Rule(Text("🗂️  Saved Transcriptions", style="bold"), style="cyan"))
 
     total_transcripts = 0
     total_gaps = 0
     for module_code, module_config in modules.items():
-        lines, count, gaps = format_module(module_code, module_config, config, output_dir_override)
-        print("\n".join(lines))
+        console.print()
+        count, gaps = render_module(console, module_code, module_config, config, output_dir_override)
         total_transcripts += count
         total_gaps += gaps
 
-    print()
-    print("=" * 60)
-    print(
-        f"📊 Total: {total_transcripts} transcript(s) across {len(modules)} module(s)"
-        + (f", {total_gaps} missing week(s)" if total_gaps else "")
+    console.print()
+    summary = Text()
+    summary.append(
+        f"Total: {total_transcripts} transcript(s) across {len(modules)} module(s)",
+        style="bold",
     )
-    print("=" * 60)
+    if total_gaps:
+        summary.append(f", {total_gaps} missing week(s)", style="yellow")
+    console.print(Rule(summary, style="cyan"))
     return 0
