@@ -15,5 +15,6 @@ wheels/
 .ruff_cache
 transcriptions
 config.json
+config.json.bak
 
 .DS_Store

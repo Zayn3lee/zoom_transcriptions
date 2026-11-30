@@ -490,12 +490,18 @@ def main():
     parser.add_argument("-l", "--list", action="store_true", dest="list_transcripts",
                         help="List saved transcripts grouped by estimated week and exit (no login needed)")
     parser.add_argument("--headed", action="store_true", help="Show Chromium window (solve Zoom CAPTCHA if prompted)")
+    parser.add_argument("--menu", action="store_true", help="Open the interactive menu")
 
     args = parser.parse_args()
 
     from .viewer import ensure_utf8_output
 
     ensure_utf8_output()
+
+    if args.menu:
+        from .menu import run_menu
+
+        sys.exit(run_menu())
 
     if args.list_transcripts:
         from .viewer import list_transcriptions

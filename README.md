@@ -68,6 +68,23 @@ uv run zoom-transcriptions --list               # list saved transcripts (no log
 uv run zoom-transcriptions --headed             # show Chromium (e.g. to solve a CAPTCHA)
 ```
 
+### Interactive menu
+
+```bash
+./run.sh                              # or: uv run zoom-transcriptions --menu
+```
+
+The screen clears when you pick an option, so the menu never competes with the output:
+
+1. **Download recordings** — all / latest / one module / re-download everything, with an
+   optional headed browser window for solving a CAPTCHA.
+2. **List saved transcripts** — the same view as `--list`.
+3. **Manage modules** — add, edit, delete one or many (`1,3-4`), or batch-update a field
+   across several entries in `config.json`. A `config.json.bak` backup is written before
+   every save.
+4. **Edit credentials** — update `D2L_EMAIL`, `D2L_PASSWORD`, or `D2L_BASE_URL` in `.env`
+   (the password is masked while typing, and comments in the file are preserved).
+
 ## Viewing saved transcripts
 
 `--list` (or `-l`) reads only the directories already declared in `config.json` — no D2L
@@ -81,21 +98,26 @@ uv run zoom-transcriptions --list --module INF2004
 ```
 
 ```
-📚 INF2004 — INF2004 Embedded Systems Programming
+────────────────── 🗂️  Saved Transcriptions ──────────────────
+
+───────── 📚 INF2004 — INF2004 Embedded Systems Programming ─────────
    7 transcript(s) · 2026-08-31 → 2026-09-28
-   C:\...\INF2004 Embedded Systems Programming\transcriptions
-------------------------------------------------------------
-   Wk 1   2026-08-31   (3 recordings)
-            · Group_Project_Briefing_2026-08-31.md
-            · [INF2004]_Lecture_1_-_Part_2_2026-08-31.md
-            · [INF2004]_LECTURE_2026-08-31.md
-   Wk 2   2026-09-07   [INF2004]_LECTURE_2026-09-07.md
-   Wk 3   ⚠️ no recording found
+   ~\Desktop\SIT\Y2T1\INF2004 Embedded Systems Programming\transcriptions
+ Wk    Date        Recording
+ Wk 1  2026-08-31  Group_Project_Briefing_2026-08-31.md
+ Wk 1  2026-08-31  [INF2004]_LECTURE_2026-08-31.md
+ Wk 2  2026-09-07  [INF2004]_LECTURE_2026-09-07.md
+ Wk 3  —           no recording found
+
+───────── Total: 3 transcript(s) across 1 module(s), 1 missing week(s) ─────────
 ```
 
-- Multiple recordings in the same week are grouped under a single week heading.
-- Weeks with no recording are flagged so missed downloads stand out.
-- Files without a date in their name fall back to their file timestamp and are marked `⚠️`.
+- Each module gets its own ruled heading and table, so it is obvious which recordings
+  belong to which module.
+- Long folder paths are abbreviated with `~` and cropped with an ellipsis instead of
+  wrapping across lines.
+- Weeks with no recording are listed so missed downloads stand out.
+- Files without a date in their name fall back to their file timestamp and are marked `?`.
 
 ## How it works
 
