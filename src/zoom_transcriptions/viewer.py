@@ -12,7 +12,6 @@ from rich.table import Table
 from rich.text import Text
 
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
-DATE_SUFFIX_RE = re.compile(r"[_-]\d{4}-\d{2}-\d{2}$")
 
 WEEK_WIDTH = 6
 DATE_WIDTH = 10
@@ -32,12 +31,13 @@ DEFAULT_CONSOLE = make_console()
 
 
 def ensure_utf8_output():
-    """Windows consoles may default to cp1252, which cannot encode emoji."""
-    encoding = getattr(sys.stdout, "encoding", None)
-    if not encoding or encoding.lower().replace("-", "") == "utf8":
-        return
+    """Windows consoles may default to cp1252, which cannot encode emoji.
+
+    Line buffering keeps output streaming when stdout is a pipe (e.g. the menu
+    runs downloads as a child process and reads its output live).
+    """
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     except (AttributeError, ValueError, OSError):
         pass
 
@@ -85,17 +85,6 @@ def shorten_path(path: Path) -> str:
         return "~" + os.sep + str(path.relative_to(Path.home()))
     except ValueError:
         return str(path)
-
-
-def display_name(path: Path, module_code: str) -> str:
-    """Turn a transcript filename into a readable topic (code and date are columns)."""
-    stem = path.stem
-    for prefix in (f"{module_code}-", f"{module_code}_", f"[{module_code}]_", f"[{module_code}]"):
-        if stem.upper().startswith(prefix.upper()):
-            stem = stem[len(prefix):]
-            break
-    stem = DATE_SUFFIX_RE.sub("", stem)
-    return stem.replace("_", " ").strip(" -") or path.stem
 
 
 def resolve_module_dir(config: dict, module_code: str, module_config: dict, output_dir_override: str | None) -> Path:
@@ -149,7 +138,6 @@ def render_module(
     location.truncate(console.width, overflow="ellipsis")
     console.print(location)
 
-    name_width = max(20, console.width - WEEK_WIDTH - DATE_WIDTH - 7)
     table = Table(
         show_header=True,
         header_style="dim",
@@ -160,7 +148,7 @@ def render_module(
     )
     table.add_column("Wk", width=WEEK_WIDTH, no_wrap=True)
     table.add_column("Date", width=DATE_WIDTH, no_wrap=True)
-    table.add_column("Recording", width=name_width, no_wrap=True, overflow="ellipsis")
+    table.add_column("Recording", overflow="fold")
 
     gaps = 0
     for week in range(min(weeks), max(weeks) + 1):
@@ -179,7 +167,7 @@ def render_module(
             date_text = Text(f"{member['date'].isoformat()}{uncertain}")
             if not member["exact"]:
                 date_text.stylize("yellow")
-            table.add_row(week_label, date_text, Text(display_name(member["path"], module_code)))
+            table.add_row(week_label, date_text, Text(member["path"].name))
 
     console.print(table)
     return len(records), gaps
