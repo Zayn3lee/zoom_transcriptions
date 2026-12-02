@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import getpass
 import sys
-from pathlib import Path
 
 from .store import (
     ENV_PATH,
+    AdminError,
     load_config,
+    resolve_module_dir,
     save_config,
     validate_url,
     write_env,
 )
 
-MODULE_FIELDS = ("url", "output_dir", "folder_name")
-
-
-class AdminError(Exception):
-    """A command could not be applied; the message is shown to the user."""
+MODULE_FIELDS = {
+    "url": "D2L URL",
+    "output_dir": "Output base folder",
+    "folder_name": "Subfolder name",
+}
 
 
 def split_codes(values: list[str] | None) -> list[str]:
@@ -45,7 +46,9 @@ def resolve_codes(modules: dict, codes: list[str]) -> list[str]:
             resolved.append(match)
     if unknown:
         configured = ", ".join(modules) or "none"
-        raise AdminError(f"Unknown module(s): {', '.join(unknown)}. Configured: {configured}")
+        raise AdminError(
+            f"Unknown module(s): {', '.join(unknown)}. Configured: {configured}"
+        )
     return resolved
 
 
@@ -106,7 +109,9 @@ def edit_module(
         raise AdminError("No modules configured")
     target = resolve_codes(modules, [code])[0]
     if url is None and output_dir is None and folder_name is None and not new_code:
-        raise AdminError("Nothing to change: pass --url, --output-dir, --folder-name or --new-code")
+        raise AdminError(
+            "Nothing to change: pass --url, --output-dir, --folder-name or --new-code"
+        )
 
     updated = dict(modules[target])
     if url is not None:
@@ -155,7 +160,9 @@ def remove_modules(codes: list[str], assume_yes: bool = False) -> str:
     pretty = ", ".join(targets)
     if not assume_yes:
         if not sys.stdin.isatty():
-            raise AdminError("Refusing to delete without --yes in a non-interactive shell")
+            raise AdminError(
+                "Refusing to delete without --yes in a non-interactive shell"
+            )
         answer = input(f"Delete {pretty}? [y/N] ").strip().lower()
         if answer not in {"y", "yes"}:
             return "Nothing deleted"
@@ -165,9 +172,13 @@ def remove_modules(codes: list[str], assume_yes: bool = False) -> str:
     return f"🗑️  Deleted {pretty}"
 
 
-def set_module_field(codes: list[str], field: str, value: str, force: bool = False) -> str:
+def set_module_field(
+    codes: list[str], field: str, value: str, force: bool = False
+) -> str:
     if field not in MODULE_FIELDS:
-        raise AdminError(f"Unknown field '{field}'. Choose from: {', '.join(MODULE_FIELDS)}")
+        raise AdminError(
+            f"Unknown field '{field}'. Choose from: {', '.join(MODULE_FIELDS)}"
+        )
     value = (value or "").strip()
     if not value:
         raise AdminError(f"A value is required for {field}")
@@ -197,10 +208,7 @@ def list_modules() -> str:
 
     rows = []
     for code, entry in modules.items():
-        location = entry.get("output_dir") or config.get("output_dir", "")
-        folder = entry.get("folder_name") or code
-        path = str(Path(location) / folder) if location else folder
-        rows.append((code, path))
+        rows.append((code, str(resolve_module_dir(config, code, entry))))
 
     width = max(len(code) for code, _ in rows)
     return "\n".join(f"{code.ljust(width)}  {path}" for code, path in rows)

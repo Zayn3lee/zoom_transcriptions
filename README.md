@@ -98,8 +98,9 @@ uv run zoom-transcriptions --set-password      # prompts with hidden input
 uv run zoom-transcriptions --set-base-url https://xsite.singaporetech.edu.sg
 ```
 
-Values are written into `.env` in place, so comments and ordering are preserved. Omit the
-value for `--set-password` to keep it out of your shell history.
+Values are written into `.env` in place, so comments and ordering are preserved, and the
+previous file is kept as `.env.bak`. Omit the value for `--set-password` to keep it out of
+your shell history.
 
 ### Interactive menu
 
@@ -107,8 +108,9 @@ value for `--set-password` to keep it out of your shell history.
 ./run.sh                              # or: uv run zoom-transcriptions --menu
 ```
 
-`run.sh` is a bootstrap launcher: it checks that `uv` is installed, performs the one-time
-dependency + Chromium setup when `.venv` is missing, then starts the menu.
+`run.sh` is a bootstrap launcher: it checks that `uv` is installed, runs `uv sync` and
+`playwright install chromium` (both are quick no-ops once set up, so a failed first run or
+a Playwright upgrade heals itself), then starts the menu.
 
 The screen clears when you pick an option, so the menu never competes with the output:
 
@@ -164,7 +166,8 @@ uv run zoom-transcriptions --list --module INF2004
 2. Navigates to the Zoom LTI page for each module
 3. Clicks the "Cloud Recordings" tab
 4. Loads every course announcement from Brightspace — all News pages, not just the first —
-   and skips rewriting `announcements.md` when nothing changed
+   and skips the detail-page crawl entirely when the News list still matches the headings
+   already saved in `announcements.md`
 5. For each recording:
    - Clicks the recording link to open details
    - Clicks the video play button
@@ -187,3 +190,15 @@ C:\path\to\module\folder\
 
 If a module has no `output_dir`, the top-level `output_dir` is used (relative paths resolve
 against the current working directory — prefer absolute per-module paths).
+
+## Tests
+
+Offline tests cover config/`.env` persistence, module selection, VTT parsing and the
+announcement pager (a local HTTP fixture plays the role of Brightspace):
+
+```bash
+uv run python -m unittest
+```
+
+The paging tests need Chromium (`uv run playwright install chromium`) and skip with a
+message if it is missing.

@@ -11,10 +11,13 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from .store import resolve_module_dir
+
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
 WEEK_WIDTH = 6
 DATE_WIDTH = 10
+
 
 # Filenames can contain brackets (e.g. "[INF2004]_LECTURE_..."), so markup is off.
 def make_console() -> Console:
@@ -46,7 +49,10 @@ def extract_date(path: Path) -> tuple[date, bool]:
     """Extract the recording date from a transcript filename, falling back to mtime."""
     match = DATE_RE.search(path.name)
     if match:
-        return date.fromisoformat(match.group(1)), True
+        try:
+            return date.fromisoformat(match.group(1)), True
+        except ValueError:
+            pass  # date-shaped but impossible (e.g. 2026-13-01); treat as uncertain
     modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).astimezone()
     return modified.date(), False
 
@@ -87,17 +93,6 @@ def shorten_path(path: Path) -> str:
         return str(path)
 
 
-def resolve_module_dir(config: dict, module_code: str, module_config: dict, output_dir_override: str | None) -> Path:
-    """Resolve a module's transcript directory the same way the downloader does."""
-    if output_dir_override:
-        base = Path(output_dir_override)
-    elif module_config.get("output_dir"):
-        base = Path(module_config["output_dir"])
-    else:
-        base = Path(config.get("output_dir", "transcriptions"))
-    return base / (module_config.get("folder_name") or module_code)
-
-
 def render_module(
     console: Console,
     module_code: str,
@@ -106,8 +101,12 @@ def render_module(
     output_dir_override: str | None,
 ) -> tuple[int, int]:
     """Render one module's listing. Returns (transcript count, gap count)."""
-    directory = resolve_module_dir(config, module_code, module_config, output_dir_override)
-    title = module_code if output_dir_override else (directory.parent.name or module_code)
+    directory = resolve_module_dir(
+        config, module_code, module_config, output_dir_override
+    )
+    title = (
+        module_code if output_dir_override else (directory.parent.name or module_code)
+    )
 
     heading = Text()
     heading.append("📚 ", style="")
@@ -193,7 +192,9 @@ def list_transcriptions(
     total_gaps = 0
     for module_code, module_config in modules.items():
         console.print()
-        count, gaps = render_module(console, module_code, module_config, config, output_dir_override)
+        count, gaps = render_module(
+            console, module_code, module_config, config, output_dir_override
+        )
         total_transcripts += count
         total_gaps += gaps
 

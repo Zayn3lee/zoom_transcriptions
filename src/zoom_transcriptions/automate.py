@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import html
 import importlib.metadata
-import json
 import os
 import re
 import sys
@@ -24,7 +23,7 @@ from .admin import list_modules as admin_list_modules
 from .admin import remove_modules as admin_remove_modules
 from .admin import set_credentials as admin_set_credentials
 from .admin import set_module_field as admin_set_module_field
-from .store import ENV_PATH, load_config
+from .store import ENV_PATH, load_config, resolve_module_dir
 from .zoom import fetch_zoom_recording
 
 ZOOM_API_HOST = "applications.zoom.us"
@@ -72,7 +71,9 @@ def get_org_unit_id(module_url: str) -> str:
     """Extract the Brightspace course org unit ID from a module URL."""
     values = parse_qs(urlparse(module_url).query).get("ou", [])
     if not values or not values[0].isdigit():
-        raise ValueError(f"Could not find a numeric course ID in module URL: {module_url}")
+        raise ValueError(
+            f"Could not find a numeric course ID in module URL: {module_url}"
+        )
     return values[0]
 
 
@@ -101,7 +102,9 @@ async def _maximize_news_page(page) -> None:
     await page.wait_for_load_state("domcontentloaded")
 
 
-async def _collect_news_links(page, base_url: str, announcements_url: str) -> list[dict[str, str]]:
+async def _collect_news_links(
+    page, base_url: str, announcements_url: str
+) -> list[dict[str, str]]:
     """Return every announcement link, following the pager when it survives."""
     await page.goto(announcements_url, wait_until="domcontentloaded")
     await _maximize_news_page(page)
@@ -122,7 +125,10 @@ async def _collect_news_links(page, base_url: str, announcements_url: str) -> li
             if href in seen:
                 continue
             seen.add(href)
-            links.append({"href": href, "title": link["title"]})
+            # Grid cells wrap, so collapse the whitespace the way the detail page does.
+            links.append(
+                {"href": href, "title": re.sub(r"\s+", " ", link["title"]).strip()}
+            )
             added += 1
 
         pager = page.locator(NEWS_PAGE_SELECTOR)
@@ -136,7 +142,9 @@ async def _collect_news_links(page, base_url: str, announcements_url: str) -> li
             )
             if target not in values:
                 return links
-            async with page.expect_navigation(wait_until="domcontentloaded", timeout=8000):
+            async with page.expect_navigation(
+                wait_until="domcontentloaded", timeout=8000
+            ):
                 await pager.select_option(value=target)
         except (PlaywrightTimeoutError, ValueError):
             return links
@@ -145,8 +153,14 @@ async def _collect_news_links(page, base_url: str, announcements_url: str) -> li
             return links
 
 
-async def load_announcements(page, module_url: str) -> list[dict[str, str]]:
-    """Load every announcement from the Brightspace News page, across all pages."""
+async def load_announcements(
+    page, module_url: str, previous_titles: list[str] | None = None
+) -> list[dict[str, str]] | None:
+    """Load every announcement from the Brightspace News page, across all pages.
+
+    Returns None when the list still matches ``previous_titles`` — the saved
+    announcements.md needs no refresh, so the detail pages are not visited.
+    """
     org_unit_id = get_org_unit_id(module_url)
     parsed_url = urlparse(module_url)
     base_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
@@ -155,6 +169,11 @@ async def load_announcements(page, module_url: str) -> list[dict[str, str]]:
     links = await _collect_news_links(page, base_url, announcements_url)
     if not links:
         return []
+    if (
+        previous_titles is not None
+        and [link["title"] for link in links] == previous_titles
+    ):
+        return None
     print(f"  📢 Found {len(links)} announcement(s)")
 
     announcements = []
@@ -205,6 +224,14 @@ def announcements_to_markdown(announcements: list[dict[str, str]]) -> str:
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
+
+def _markdown_titles(markdown: str) -> list[str]:
+    """The ## headings of an announcements.md document, in order."""
+    return [
+        line[3:].strip() for line in markdown.splitlines() if line.startswith("## ")
+    ]
+
+
 def find_zoom_frame(page):
     for frame in page.frames:
         if ZOOM_API_HOST in frame.url:
@@ -249,7 +276,7 @@ async def load_recordings(page, url: str):
                 data = await response.json()
                 recordings = data.get("result", {}).get("list", [])
                 recordings_ready.set()
-            except (json.JSONDecodeError, KeyError, PlaywrightError):
+            except (ValueError, KeyError, PlaywrightError):
                 pass
 
     page.on("response", on_response)
@@ -265,7 +292,7 @@ async def load_recordings(page, url: str):
                 .some(s => s.textContent.trim().length > 0)""",
                 timeout=WAIT_TIMEOUT,
             )
-    except TimeoutError:
+    except (TimeoutError, PlaywrightTimeoutError):
         pass
     finally:
         page.remove_listener("response", on_response)
@@ -273,7 +300,9 @@ async def load_recordings(page, url: str):
     return recordings
 
 
-async def get_recording_details(page, row_key: int) -> tuple[list[str], str, object | None]:
+async def get_recording_details(
+    page, row_key: int
+) -> tuple[list[str], str, object | None]:
     """Click a recording link, intercept file+pwd responses, return (play_urls, password, popup)."""
     play_urls: list[str] = []
     password = ""
@@ -288,7 +317,7 @@ async def get_recording_details(page, row_key: int) -> tuple[list[str], str, obj
             if "json" not in content_type:
                 return
             data = await response.json()
-        except (json.JSONDecodeError, KeyError, UnicodeDecodeError):
+        except (ValueError, KeyError, PlaywrightError):
             return
         if "/pwd" in response.url:
             pw = data.get("result", {}).get("password", "")
@@ -350,9 +379,7 @@ async def get_recording_details(page, row_key: int) -> tuple[list[str], str, obj
         print(f"    🖱️  Play click: {clicked_play}")
 
         try:
-            await asyncio.wait_for(
-                details_ready.wait(), timeout=WAIT_TIMEOUT / 1000
-            )
+            await asyncio.wait_for(details_ready.wait(), timeout=WAIT_TIMEOUT / 1000)
         except TimeoutError:
             pass
     except PlaywrightTimeoutError:
@@ -376,18 +403,16 @@ async def process_module(
     page,
     module_code,
     module_url,
-    output_dir,
+    module_dir,
     skip_existing,
     latest=False,
     headed=False,
-    folder_name=None,
     skip_announcements=False,
 ):
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"📚 Module: {module_code}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
-    module_dir = output_dir / (folder_name or module_code)
     module_dir.mkdir(parents=True, exist_ok=True)
 
     downloaded = 0
@@ -400,14 +425,22 @@ async def process_module(
     else:
         try:
             print("  📢 Loading announcements...")
-            announcements = await load_announcements(page, module_url)
-            if announcements:
+            previous = (
+                announcements_path.read_text(encoding="utf-8")
+                if announcements_path.exists()
+                else None
+            )
+            announcements = await load_announcements(
+                page,
+                module_url,
+                previous_titles=_markdown_titles(previous)
+                if previous is not None
+                else None,
+            )
+            if announcements is None:
+                print(f"  📢 Announcements unchanged in {announcements_path}")
+            elif announcements:
                 markdown = announcements_to_markdown(announcements)
-                previous = (
-                    announcements_path.read_text(encoding="utf-8")
-                    if announcements_path.exists()
-                    else None
-                )
                 if previous == markdown:
                     print(
                         f"  📢 {len(announcements)} announcement(s) unchanged "
@@ -415,7 +448,9 @@ async def process_module(
                     )
                 else:
                     announcements_path.write_text(markdown, encoding="utf-8")
-                    print(f"  📢 Saved {len(announcements)} announcement(s) to {announcements_path}")
+                    print(
+                        f"  📢 Saved {len(announcements)} announcement(s) to {announcements_path}"
+                    )
             else:
                 print("  📢 No announcements found")
         except (ValueError, PlaywrightError) as e:
@@ -435,7 +470,11 @@ async def process_module(
     for i, recording in enumerate(recordings):
         topic = recording.get("topic", "Unknown Recording")
         start_time = recording.get("startTime", "")
-        date_str = datetime.fromisoformat(start_time).strftime("%Y-%m-%d") if start_time else "unknown_date"
+        date_str = (
+            datetime.fromisoformat(start_time).strftime("%Y-%m-%d")
+            if start_time
+            else "unknown_date"
+        )
         filename = sanitize_filename(f"{topic}_{date_str}")
         output_path = module_dir / f"{filename}.md"
 
@@ -502,14 +541,20 @@ async def run(args):
 
     email = args.email or os.getenv("D2L_EMAIL")
     password = args.password or os.getenv("D2L_PASSWORD")
-    base_url = args.base_url or os.getenv("D2L_BASE_URL", "https://xsite.singaporetech.edu.sg")
+    base_url = args.base_url or os.getenv(
+        "D2L_BASE_URL", "https://xsite.singaporetech.edu.sg"
+    )
 
     if not email or not password:
         print("❌ D2L credentials required.")
         print("   Use --email/--password flags or set D2L_EMAIL/D2L_PASSWORD in .env")
         sys.exit(1)
 
-    config = load_config()
+    try:
+        config = load_config()
+    except AdminError as exc:
+        print(f"❌ {exc}")
+        sys.exit(1)
     modules = config.get("modules", {})
 
     if not modules:
@@ -521,8 +566,6 @@ async def run(args):
     except AdminError as exc:
         print(f"❌ {exc}")
         sys.exit(1)
-
-    output_dir = Path(args.output_dir) if args.output_dir else Path(config.get("output_dir", "transcriptions"))
 
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
@@ -544,25 +587,27 @@ async def run(args):
                     print(f"❌ No URL for module: {module_code}")
                     continue
 
-                if args.output_dir:
-                    module_output = Path(args.output_dir)
-                elif module_config.get("output_dir"):
-                    module_output = Path(module_config["output_dir"])
-                else:
-                    module_output = output_dir
-                    if not module_output.is_absolute():
-                        print(f"⚠️  Module {module_code} has no 'output_dir' in config.json; "
-                              f"writing to {module_output / module_code} (resolved against cwd: {Path.cwd()})")
+                module_dir = resolve_module_dir(
+                    config, module_code, module_config, args.output_dir
+                )
+                if (
+                    not args.output_dir
+                    and not module_config.get("output_dir")
+                    and not module_dir.is_absolute()
+                ):
+                    print(
+                        f"⚠️  Module {module_code} has no 'output_dir' in config.json; "
+                        f"writing to {module_dir} (resolved against cwd: {Path.cwd()})"
+                    )
 
                 d, s, f = await process_module(
                     page,
                     module_code,
                     module_url,
-                    module_output,
+                    module_dir,
                     args.skip_existing,
                     args.latest,
                     args.headed,
-                    folder_name=module_config.get("folder_name"),
                     skip_announcements=args.skip_announcements,
                 )
                 total_downloaded += d
@@ -570,9 +615,9 @@ async def run(args):
                 total_failed += f
         finally:
             await context.close()
-        print(f"\n{'='*60}")
+        print(f"\n{'=' * 60}")
         print("📊 Summary")
-        print(f"{'='*60}")
+        print(f"{'=' * 60}")
         print(f"  ✅ Downloaded: {total_downloaded}")
         print(f"  ⏭️  Skipped:    {total_skipped}")
         print(f"  ❌ Failed:     {total_failed}")
@@ -627,7 +672,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="CODE[,CODE]",
         help="only these modules; repeatable and comma-separated",
     )
-    fetch.add_argument("--latest", action="store_true", help="only the newest recording per module")
+    fetch.add_argument(
+        "--latest", action="store_true", help="only the newest recording per module"
+    )
     fetch.add_argument(
         "--no-skip-existing",
         action="store_false",
@@ -660,13 +707,19 @@ def build_parser() -> argparse.ArgumentParser:
     offline.add_argument(
         "--list-modules", action="store_true", help="show configured modules and exit"
     )
-    offline.add_argument("--menu", action="store_true", help="open the interactive menu")
+    offline.add_argument(
+        "--menu", action="store_true", help="open the interactive menu"
+    )
 
-    modules = parser.add_argument_group("manage modules (writes config.json, keeps a .bak)")
+    modules = parser.add_argument_group(
+        "manage modules (writes config.json, keeps a .bak)"
+    )
     modules.add_argument(
         "--add-module", metavar="CODE", help="add a module (--url required)"
     )
-    modules.add_argument("--edit-module", metavar="CODE", help="change a module's fields")
+    modules.add_argument(
+        "--edit-module", metavar="CODE", help="change a module's fields"
+    )
     modules.add_argument(
         "--new-code", metavar="CODE", help="rename the module (with --edit-module)"
     )
@@ -679,15 +732,23 @@ def build_parser() -> argparse.ArgumentParser:
         choices=MODULE_FIELDS,
         help="set one field on every module given with --module",
     )
-    modules.add_argument("--value", metavar="VALUE", help="new value for --set-module-field")
-    modules.add_argument("--url", metavar="URL", help="D2L Zoom LTI URL (--add/--edit-module)")
     modules.add_argument(
-        "--folder-name", metavar="NAME", help="transcript subfolder (--add/--edit-module)"
+        "--value", metavar="VALUE", help="new value for --set-module-field"
+    )
+    modules.add_argument(
+        "--url", metavar="URL", help="D2L Zoom LTI URL (--add/--edit-module)"
+    )
+    modules.add_argument(
+        "--folder-name",
+        metavar="NAME",
+        help="transcript subfolder (--add/--edit-module)",
     )
     modules.add_argument(
         "--force", action="store_true", help="accept a URL that fails validation"
     )
-    modules.add_argument("--yes", action="store_true", help="skip the delete confirmation")
+    modules.add_argument(
+        "--yes", action="store_true", help="skip the delete confirmation"
+    )
 
     credentials = parser.add_argument_group("manage credentials (writes .env)")
     credentials.add_argument("--set-email", metavar="EMAIL", help="update D2L_EMAIL")
@@ -698,7 +759,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="VALUE",
         help="update D2L_PASSWORD; prompts with hidden input when VALUE is omitted",
     )
-    credentials.add_argument("--set-base-url", metavar="URL", help="update D2L_BASE_URL")
+    credentials.add_argument(
+        "--set-base-url", metavar="URL", help="update D2L_BASE_URL"
+    )
     return parser
 
 
@@ -738,7 +801,11 @@ def main():
         if args.add_module is not None:
             print(
                 admin_add_module(
-                    args.add_module, args.url, args.output_dir, args.folder_name, args.force
+                    args.add_module,
+                    args.url,
+                    args.output_dir,
+                    args.folder_name,
+                    args.force,
                 )
             )
             return
@@ -768,8 +835,16 @@ def main():
                 )
             )
             return
-        if args.set_email is not None or args.set_password is not None or args.set_base_url is not None:
-            print(admin_set_credentials(args.set_email, args.set_password, args.set_base_url))
+        if (
+            args.set_email is not None
+            or args.set_password is not None
+            or args.set_base_url is not None
+        ):
+            print(
+                admin_set_credentials(
+                    args.set_email, args.set_password, args.set_base_url
+                )
+            )
             return
     except AdminError as exc:
         print(f"❌ {exc}")
@@ -783,7 +858,11 @@ def main():
     if args.list_transcripts:
         from .viewer import list_transcriptions
 
-        config = load_config()
+        try:
+            config = load_config()
+        except AdminError as exc:
+            print(f"❌ {exc}")
+            sys.exit(1)
         modules = config.get("modules", {})
         try:
             modules = select_modules(modules, codes)

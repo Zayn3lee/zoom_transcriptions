@@ -7,11 +7,9 @@ if ! command -v uv >/dev/null 2>&1; then
     exit 1
 fi
 
-if [ ! -d .venv ]; then
-    echo "First run: installing dependencies..."
-    uv sync
-    echo "Installing Chromium for Playwright..."
-    uv run playwright install chromium
-fi
+# Both are no-ops when already done; running them every time self-heals a
+# failed first run and a Playwright upgrade that needs a newer Chromium.
+uv sync
+uv run playwright install chromium
 
 exec uv run zoom-transcriptions --menu

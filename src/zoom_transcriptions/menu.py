@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from rich.console import Console
@@ -14,14 +13,22 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from .admin import (
+    MODULE_FIELDS,
+    AdminError,
+    add_module,
+    edit_module,
+    remove_modules,
+    set_credentials,
+    set_module_field,
+)
 from .store import (
     DEFAULT_BASE_URL,
     ENV_PATH,
     load_config,
     read_env,
-    save_config,
+    resolve_module_dir,
     validate_url,
-    write_env,
 )
 from .viewer import ensure_utf8_output, list_transcriptions, shorten_path
 
@@ -35,17 +42,11 @@ MAIN_MENU = [
 
 DOWNLOAD_MODES = [
     ("1", "All recordings (skip existing)", []),
-    ("2", "All recordings, skip announcements", ["--skip-announcements"]),
+    ("2", "All recordings (skip announcements)", ["--skip-announcements"]),
     ("3", "Latest recording only", ["--latest"]),
     ("4", "Specific module", None),
     ("5", "Re-download all (overwrite existing)", ["--no-skip-existing"]),
 ]
-
-MODULE_FIELDS = {
-    "1": ("url", "D2L URL"),
-    "2": ("output_dir", "Output base folder"),
-    "3": ("folder_name", "Subfolder name"),
-}
 
 
 # --------------------------------------------------------------------------- #
@@ -66,6 +67,14 @@ def _make_console() -> Console:
 
 def _pause(console: Console) -> None:
     Prompt.ask("Press Enter to return", default="")
+
+
+def _apply(console: Console, command, **kwargs) -> None:
+    """Run an admin command and print its success or failure line."""
+    try:
+        console.print(Text(command(**kwargs), style="green"))
+    except AdminError as exc:
+        console.print(Text(f"❌ {exc}", style="red"))
 
 
 def _mask_email(email: str) -> str:
@@ -159,11 +168,11 @@ def _pick_module(console: Console) -> str | None:
     output_width = max(18, console.width - 3 - 10 - 6)
     table.add_column("#", width=3, no_wrap=True)
     table.add_column("Code", width=10, no_wrap=True)
-    table.add_column("Output folder", width=output_width, no_wrap=True, overflow="ellipsis")
+    table.add_column(
+        "Output folder", width=output_width, no_wrap=True, overflow="ellipsis"
+    )
     for index, (code, module_config) in enumerate(modules.items(), start=1):
-        base = module_config.get("output_dir") or config.get("output_dir", "")
-        folder = module_config.get("folder_name") or code
-        location = shorten_path(Path(base) / folder) if base else folder
+        location = shorten_path(resolve_module_dir(config, code, module_config))
         table.add_row(
             str(index),
             Text(code, style="bold cyan"),
@@ -184,7 +193,9 @@ def _pick_module(console: Console) -> str | None:
 def _download_screen(console: Console) -> None:
     while True:
         _clear(console)
-        console.print(Rule(Text("Download recordings", style="bold cyan"), style="cyan"))
+        console.print(
+            Rule(Text("Download recordings", style="bold cyan"), style="cyan")
+        )
         for key, label, _ in DOWNLOAD_MODES:
             console.print(f"  [bold cyan]{key}[/]  {label}")
         console.print("  [bold cyan]0[/]  Back")
@@ -209,11 +220,15 @@ def _download_screen(console: Console) -> None:
             args = ["--module", code]
             label = f"Module {code}"
 
-        if Confirm.ask("Show browser window (only needed to solve a CAPTCHA)", default=False):
+        if Confirm.ask(
+            "Show browser window (only needed to solve a CAPTCHA)", default=False
+        ):
             args.append("--headed")
 
         _clear(console)
-        console.print(Rule(Text(f"Download · {label}", style="bold cyan"), style="cyan"))
+        console.print(
+            Rule(Text(f"Download · {label}", style="bold cyan"), style="cyan")
+        )
         console.print()
         exit_code = _run_cli(console, args)
         console.print()
@@ -248,12 +263,12 @@ def _render_modules(console: Console, config: dict, modules: dict) -> None:
     )
     table.add_column("#", width=3, no_wrap=True)
     table.add_column("Code", width=10, no_wrap=True)
-    table.add_column("Output folder", width=output_width, no_wrap=True, overflow="ellipsis")
+    table.add_column(
+        "Output folder", width=output_width, no_wrap=True, overflow="ellipsis"
+    )
     table.add_column("D2L", width=12, no_wrap=True)
     for index, (code, module_config) in enumerate(modules.items(), start=1):
-        base = module_config.get("output_dir") or config.get("output_dir", "")
-        folder = module_config.get("folder_name") or code
-        location = shorten_path(Path(base) / folder) if base else folder
+        location = shorten_path(resolve_module_dir(config, code, module_config))
         table.add_row(
             str(index),
             Text(code, style="bold cyan"),
@@ -280,7 +295,7 @@ def _pick_index(console: Console, modules: dict) -> int | None:
     return None
 
 
-def _add_module(console: Console, config: dict, modules: dict) -> None:
+def _add_module(console: Console, modules: dict) -> None:
     console.print()
     code = (Prompt.ask("Module code (e.g. INF2005)") or "").strip().upper()
     if not code:
@@ -292,25 +307,34 @@ def _add_module(console: Console, config: dict, modules: dict) -> None:
 
     url = (Prompt.ask("D2L Zoom LTI URL") or "").strip()
     problem = validate_url(url)
+    force = False
     if problem:
         console.print(Text(f"⚠️  {problem}", style="yellow"))
         if not Confirm.ask("Save this URL anyway?", default=False):
             return
+        force = True
 
-    base = (Prompt.ask("Output base folder (blank = top-level output_dir)", default="") or "").strip()
-    folder = (Prompt.ask("Subfolder name", default="transcriptions") or "transcriptions").strip()
+    base = (
+        Prompt.ask("Output base folder (blank = top-level output_dir)", default="")
+        or ""
+    ).strip()
+    folder = (
+        Prompt.ask("Subfolder name", default="transcriptions") or "transcriptions"
+    ).strip()
 
-    entry: dict[str, str] = {"url": url}
-    if base:
-        entry["output_dir"] = base
-    entry["folder_name"] = folder or "transcriptions"
-    modules[code] = entry
-    save_config(config)
-    console.print(Text(f"✅ Added {code}", style="green"))
+    _apply(
+        console,
+        add_module,
+        code=code,
+        url=url,
+        output_dir=base or None,
+        folder_name=folder,
+        force=force,
+    )
     _pause(console)
 
 
-def _edit_module(console: Console, config: dict, modules: dict) -> None:
+def _edit_module(console: Console, modules: dict) -> None:
     if not modules:
         console.print(Text("No modules to edit", style="yellow"))
         _pause(console)
@@ -323,10 +347,14 @@ def _edit_module(console: Console, config: dict, modules: dict) -> None:
 
     code = list(modules)[index]
     entry = modules[code]
-    console.print(Text(f"Editing {code} (press Enter to keep the current value)", style="dim"))
+    console.print(
+        Text(f"Editing {code} (press Enter to keep the current value)", style="dim")
+    )
 
     new_code = (Prompt.ask("Code", default=code) or code).strip().upper()
-    url = (Prompt.ask("D2L URL", default=entry.get("url", "")) or entry.get("url", "")).strip()
+    url = (
+        Prompt.ask("D2L URL", default=entry.get("url", "")) or entry.get("url", "")
+    ).strip()
     base = (
         Prompt.ask("Output base folder", default=entry.get("output_dir", ""))
         or entry.get("output_dir", "")
@@ -337,35 +365,41 @@ def _edit_module(console: Console, config: dict, modules: dict) -> None:
         or code
     ).strip()
 
-    updated: dict[str, str] = {"url": url}
-    if base:
-        updated["output_dir"] = base
-    if folder:
-        updated["folder_name"] = folder
+    # Only a changed URL is passed on, so a previously force-saved URL never
+    # blocks unrelated edits; an invalid new URL gets the usual confirmation.
+    changed_url = url if url != entry.get("url") else None
+    force = False
+    if changed_url is not None:
+        problem = validate_url(changed_url)
+        if problem:
+            console.print(Text(f"⚠️  {problem}", style="yellow"))
+            if not Confirm.ask("Save this URL anyway?", default=False):
+                return
+            force = True
 
-    if new_code and new_code != code:
-        if new_code in modules:
-            console.print(Text(f"Module {new_code} already exists", style="red"))
-            _pause(console)
-            return
-        modules[new_code] = updated
-        del modules[code]
-    else:
-        modules[code] = updated
-
-    save_config(config)
-    console.print(Text(f"✅ Saved {new_code or code}", style="green"))
+    _apply(
+        console,
+        edit_module,
+        code=code,
+        new_code=new_code if new_code != code else None,
+        url=changed_url,
+        output_dir=base or None,
+        folder_name=folder,
+        force=force,
+    )
     _pause(console)
 
 
-def _delete_modules(console: Console, config: dict, modules: dict) -> None:
+def _delete_modules(console: Console, modules: dict) -> None:
     if not modules:
         console.print(Text("No modules to delete", style="yellow"))
         _pause(console)
         return
     console.print()
     _number_modules(console, modules)
-    raw = (Prompt.ask("Modules to delete (e.g. 1,3-4; blank to cancel)", default="") or "").strip()
+    raw = (
+        Prompt.ask("Modules to delete (e.g. 1,3-4; blank to cancel)", default="") or ""
+    ).strip()
     if not raw:
         return
     targets = _selected_codes(console, modules, raw)
@@ -376,21 +410,20 @@ def _delete_modules(console: Console, config: dict, modules: dict) -> None:
     pretty = ", ".join(targets)
     if not Confirm.ask(f"Delete {pretty}?", default=False):
         return
-    for target in targets:
-        del modules[target]
-    save_config(config)
-    console.print(Text(f"🗑️  Deleted {pretty}", style="green"))
+    _apply(console, remove_modules, codes=targets, assume_yes=True)
     _pause(console)
 
 
-def _batch_update(console: Console, config: dict, modules: dict) -> None:
+def _batch_update(console: Console, modules: dict) -> None:
     if not modules:
         console.print(Text("No modules to update", style="yellow"))
         _pause(console)
         return
     console.print()
     _number_modules(console, modules)
-    raw = (Prompt.ask("Modules to update (e.g. 1,3-4; blank to cancel)", default="") or "").strip()
+    raw = (
+        Prompt.ask("Modules to update (e.g. 1,3-4; blank to cancel)", default="") or ""
+    ).strip()
     if not raw:
         return
     targets = _selected_codes(console, modules, raw)
@@ -399,28 +432,34 @@ def _batch_update(console: Console, config: dict, modules: dict) -> None:
         return
 
     console.print()
-    for key, (_, label) in MODULE_FIELDS.items():
+    for key, label in MODULE_FIELDS.items():
         console.print(f"  [bold cyan]{key}[/]  {label}")
     field_choice = (Prompt.ask("Field to update", default="") or "").strip()
     if field_choice not in MODULE_FIELDS:
         console.print(Text("Invalid field", style="red"))
         _pause(console)
         return
-    field, label = MODULE_FIELDS[field_choice]
+    label = MODULE_FIELDS[field_choice]
     value = (Prompt.ask(f"New {label}") or "").strip()
     if not value:
         return
-    if field == "url":
+    force = False
+    if field_choice == "url":
         problem = validate_url(value)
         if problem:
             console.print(Text(f"⚠️  {problem}", style="yellow"))
             if not Confirm.ask("Use this URL anyway?", default=False):
                 return
+            force = True
 
-    for target in targets:
-        modules[target][field] = value
-    save_config(config)
-    console.print(Text(f"✅ Updated {label} for {', '.join(targets)}", style="green"))
+    _apply(
+        console,
+        set_module_field,
+        codes=targets,
+        field=field_choice,
+        value=value,
+        force=force,
+    )
     _pause(console)
 
 
@@ -429,7 +468,9 @@ def _manage_modules(console: Console) -> None:
         config = load_config()
         modules = config.setdefault("modules", {})
         _clear(console)
-        console.print(Rule(Text("Manage modules (config.json)", style="bold cyan"), style="cyan"))
+        console.print(
+            Rule(Text("Manage modules (config.json)", style="bold cyan"), style="cyan")
+        )
         _render_modules(console, config, modules)
         console.print()
         console.print(
@@ -438,13 +479,13 @@ def _manage_modules(console: Console) -> None:
         )
         action = (Prompt.ask("Action", default="B") or "B").strip().upper()
         if action == "A":
-            _add_module(console, config, modules)
+            _add_module(console, modules)
         elif action == "E":
-            _edit_module(console, config, modules)
+            _edit_module(console, modules)
         elif action == "D":
-            _delete_modules(console, config, modules)
+            _delete_modules(console, modules)
         elif action == "U":
-            _batch_update(console, config, modules)
+            _batch_update(console, modules)
         elif action == "B":
             return
         else:
@@ -466,7 +507,9 @@ def _edit_credentials(console: Console) -> None:
 
         _clear(console)
         console.print(Rule(Text("Credentials (.env)", style="bold cyan"), style="cyan"))
-        file_line = Text.assemble(("  File:      ", "dim"), (shorten_path(ENV_PATH), "dim"))
+        file_line = Text.assemble(
+            ("  File:      ", "dim"), (shorten_path(ENV_PATH), "dim")
+        )
         file_line.truncate(console.width, overflow="ellipsis")
         console.print(file_line)
         console.print(
@@ -478,7 +521,10 @@ def _edit_credentials(console: Console) -> None:
         console.print(
             Text.assemble(
                 ("  Password:  ", "bold"),
-                ("set (hidden)" if password else "not set", "green" if password else "red"),
+                (
+                    "set (hidden)" if password else "not set",
+                    "green" if password else "red",
+                ),
             )
         )
         console.print(Text.assemble(("  Base URL:  ", "bold"), (base_url, "")))
@@ -492,20 +538,17 @@ def _edit_credentials(console: Console) -> None:
         if action == "E":
             new_email = (Prompt.ask("New email", default=email) or email).strip()
             if new_email:
-                write_env({"D2L_EMAIL": new_email})
-                console.print(Text("✅ Email updated", style="green"))
+                _apply(console, set_credentials, email=new_email)
             _pause(console)
         elif action == "P":
             new_password = Prompt.ask("New password", password=True)
             if new_password:
-                write_env({"D2L_PASSWORD": new_password})
-                console.print(Text("✅ Password updated", style="green"))
+                _apply(console, set_credentials, password=new_password)
             _pause(console)
         elif action == "U":
             new_url = (Prompt.ask("New base URL", default=base_url) or base_url).strip()
             if new_url:
-                write_env({"D2L_BASE_URL": new_url})
-                console.print(Text("✅ Base URL updated", style="green"))
+                _apply(console, set_credentials, base_url=new_url)
             _pause(console)
         elif action == "B":
             return
@@ -558,3 +601,6 @@ def run_menu() -> int:
         console.print()
         console.print(Text("Cancelled.", style="dim"))
         return 0
+    except AdminError as exc:
+        console.print(Text(f"❌ {exc}", style="red"))
+        return 1

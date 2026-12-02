@@ -17,19 +17,31 @@ ENV_PATH = PACKAGE_DIR / ".env"
 DEFAULT_BASE_URL = "https://xsite.singaporetech.edu.sg"
 
 
-def load_config(path: Path = CONFIG_PATH) -> dict:
+class AdminError(Exception):
+    """A command could not be applied; the message is shown to the user."""
+
+
+def _replace_atomically(path: Path, text: str) -> None:
+    """Keep the previous file as a .bak, then swap in the new contents."""
     if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    if not path.exists():
+        return {}
+    try:
         return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+    except json.JSONDecodeError as exc:
+        raise AdminError(f"{path.name} is invalid: {exc}") from exc
 
 
 def save_config(config: dict, path: Path = CONFIG_PATH) -> None:
     """Write config.json atomically, keeping the previous file as a .bak."""
-    if path.exists():
-        shutil.copy2(path, path.with_name(path.name + ".bak"))
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    _replace_atomically(path, json.dumps(config, indent=4, ensure_ascii=False) + "\n")
 
 
 def read_env(path: Path = ENV_PATH) -> dict[str, str]:
@@ -46,7 +58,11 @@ def read_env(path: Path = ENV_PATH) -> dict[str, str]:
 
 
 def write_env(updates: dict[str, str], path: Path = ENV_PATH) -> None:
-    """Update keys in .env in place, preserving comments and ordering."""
+    """Update keys in .env in place, preserving comments and ordering.
+
+    The previous file is kept as a .env.bak and the swap is atomic, so a crash
+    mid-write cannot truncate the credentials file.
+    """
     lines = (
         path.read_text(encoding="utf-8").splitlines()
         if path.exists()
@@ -64,7 +80,23 @@ def write_env(updates: dict[str, str], path: Path = ENV_PATH) -> None:
         result.append(line)
     for key, value in remaining.items():
         result.append(f"{key}={value}")
-    path.write_text("\n".join(result).rstrip("\n") + "\n", encoding="utf-8")
+    _replace_atomically(path, "\n".join(result).rstrip("\n") + "\n")
+
+
+def resolve_module_dir(
+    config: dict,
+    module_code: str,
+    module_config: dict,
+    output_dir_override: str | None = None,
+) -> Path:
+    """Resolve a module's transcript directory the same way the downloader does."""
+    if output_dir_override:
+        base = Path(output_dir_override)
+    elif module_config.get("output_dir"):
+        base = Path(module_config["output_dir"])
+    else:
+        base = Path(config.get("output_dir", "transcriptions"))
+    return base / (module_config.get("folder_name") or module_code)
 
 
 def validate_url(url: str) -> str | None:
@@ -76,5 +108,7 @@ def validate_url(url: str) -> str | None:
         return "URL must start with http:// or https://"
     org_units = parse_qs(parsed.query).get("ou", [])
     if not org_units or not org_units[0].isdigit():
-        return "URL is missing a numeric 'ou=' course id (use the D2L LTI quickLink URL)"
+        return (
+            "URL is missing a numeric 'ou=' course id (use the D2L LTI quickLink URL)"
+        )
     return None
